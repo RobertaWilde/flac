@@ -123,6 +123,7 @@ static struct share__option long_options_[] = {
 	 */
 	{ "decode-through-errors", share__no_argument, 0, 'F' },
 	{ "cue"                  , share__required_argument, 0, 0 },
+	{ "downmix-stereo"       , share__no_argument, 0, 0 },
 	{ "apply-replaygain-which-is-not-lossless", share__optional_argument, 0, 0 }, /* undocumented */
 
 	/*
@@ -285,6 +286,7 @@ static struct {
 	const char *cuesheet_filename;
 	FLAC__bool cued_seekpoints;
 	FLAC__bool channel_map_none; /* --channel-map=none specified, eventually will expand to take actual channel map */
+	FLAC__bool downmix_stereo; /* --downmix-stereo specified */
 	FLAC__bool error_on_compression_fail;
 	FLAC__bool limit_min_bitrate;
 
@@ -414,6 +416,8 @@ int do_it(void)
 				return usage_error("ERROR: --cue must be used together with -d\n");
 			if(0 != option_values.decode_chained_stream)
 				return usage_error("ERROR: --decode-chained-streams must be used together with -d, -t or -a\n");
+			if(option_values.downmix_stereo)
+				return usage_error("ERROR: --downmix-stereo must be used together with -d\n");
 		}
 		else {
 			if(option_values.test_only) {
@@ -653,6 +657,7 @@ FLAC__bool init_options(void)
 	option_values.cuesheet_filename = 0;
 	option_values.cued_seekpoints = true;
 	option_values.channel_map_none = false;
+	option_values.downmix_stereo = false;
 	option_values.error_on_compression_fail = false;
 	option_values.limit_min_bitrate = false;
 
@@ -793,6 +798,9 @@ int parse_option(int short_option, const char *long_option, const char *option_a
 			if (0 == option_argument || strcmp(option_argument, "none"))
 				return usage_error("ERROR: only --channel-map=none currently supported\n");
 			option_values.channel_map_none = true;
+		}
+		else if(0 == strcmp(long_option, "downmix-stereo")) {
+			option_values.downmix_stereo = true;
 		}
 		else if(0 == strcmp(long_option, "cuesheet")) {
 			FLAC__ASSERT(0 != option_argument);
@@ -1353,6 +1361,8 @@ void show_help(void)
 	printf("Decoding options:\n");
 	printf("  -F, --decode-through-errors  Continue decoding through stream errors\n");
 	printf("      --cue=[#.#][-[#.#]]      Set the beginning and ending cuepoints to decode\n");
+	printf("      --downmix-stereo         Downmix multichannel input to stereo, preserving\n");
+	printf("                               loudness via channel weights and gain compensation\n");
 #if FLAC__HAS_OGG
 	printf("      --decode-chained-stream  Decode all links in a chained Ogg stream, not\n");
 	printf("                               just the first one\n");
@@ -2025,6 +2035,7 @@ int decode_file(const char *infilename)
 	decode_options.serial_number = option_values.serial_number;
 #endif
 	decode_options.channel_map_none = option_values.channel_map_none;
+	decode_options.downmix_stereo = option_values.downmix_stereo;
 	decode_options.format = output_format;
 
 	if(output_format == FORMAT_RAW) {

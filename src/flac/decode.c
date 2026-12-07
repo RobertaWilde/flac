@@ -31,6 +31,7 @@
 #include "share/replaygain_synthesis.h"
 #include "share/compat.h"
 #include "decode.h"
+#include "downmix.h"
 
 typedef struct {
 #if FLAC__HAS_OGG
@@ -45,7 +46,13 @@ typedef struct {
 	FLAC__bool treat_warnings_as_errors;
 	FLAC__bool continue_through_decode_errors;
 	FLAC__bool channel_map_none;
+	FLAC__bool downmix_stereo;
 	FLAC__bool relaxed_foreign_metadata_handling;
+
+	struct {
+		FLAC__bool apply; /* plan is valid and input is not already stereo */
+		flac__downmix_plan_t plan; /* layout/weight/gain/target-loudness table, computed before downmixing */
+	} downmix;
 
 	struct {
 		replaygain_synthesis_spec_t spec;
@@ -106,11 +113,23 @@ typedef struct {
 
 static FLAC__bool is_big_endian_host_;
 
+/* number of channels written to the output file (2 when downmixing) */
+static uint32_t output_channels(const DecoderSession *d)
+{
+	return d->downmix.apply? 2 : d->channels;
+}
+
+/* channel mask written to the output file (stereo when downmixing) */
+static FLAC__uint32 output_channel_mask(const DecoderSession *d)
+{
+	return d->downmix.apply? 0x0003 : d->channel_mask;
+}
+
 
 /*
  * local routines
  */
-static FLAC__bool DecoderSession_construct(DecoderSession *d, FLAC__bool is_ogg, FLAC__bool decode_chained_stream, FLAC__bool use_first_serial_number, long serial_number, FileFormat format, FileSubFormat subformat, FLAC__bool treat_warnings_as_errors, FLAC__bool continue_through_decode_errors, FLAC__bool channel_map_none, FLAC__bool relaxed_foreign_metadata_handling, replaygain_synthesis_spec_t replaygain_synthesis_spec, FLAC__bool analysis_mode, analysis_options aopts, utils__SkipUntilSpecification *skip_specification, utils__SkipUntilSpecification *until_specification, utils__CueSpecification *cue_specification, foreign_metadata_t *foreign_metadata, const char *infilename, const char *outfilename);
+static FLAC__bool DecoderSession_construct(DecoderSession *d, FLAC__bool is_ogg, FLAC__bool decode_chained_stream, FLAC__bool use_first_serial_number, long serial_number, FileFormat format, FileSubFormat subformat, FLAC__bool treat_warnings_as_errors, FLAC__bool continue_through_decode_errors, FLAC__bool channel_map_none, FLAC__bool downmix_stereo, FLAC__bool relaxed_foreign_metadata_handling, replaygain_synthesis_spec_t replaygain_synthesis_spec, FLAC__bool analysis_mode, analysis_options aopts, utils__SkipUntilSpecification *skip_specification, utils__SkipUntilSpecification *until_specification, utils__CueSpecification *cue_specification, foreign_metadata_t *foreign_metadata, const char *infilename, const char *outfilename);
 static void DecoderSession_destroy(DecoderSession *d, FLAC__bool error_occurred);
 static FLAC__bool DecoderSession_init_decoder(DecoderSession *d, const char *infilename);
 static FLAC__bool DecoderSession_process(DecoderSession *d);
@@ -179,6 +198,7 @@ int flac__decode_file(const char *infilename, const char *outfilename, FLAC__boo
 			options.treat_warnings_as_errors,
 			options.continue_through_decode_errors,
 			options.channel_map_none,
+			options.downmix_stereo,
 			options.relaxed_foreign_metadata_handling,
 			options.replaygain_synthesis_spec,
 			analysis_mode,
@@ -203,7 +223,7 @@ int flac__decode_file(const char *infilename, const char *outfilename, FLAC__boo
 	return DecoderSession_finish_ok(&decoder_session);
 }
 
-FLAC__bool DecoderSession_construct(DecoderSession *d, FLAC__bool is_ogg, FLAC__bool decode_chained_stream, FLAC__bool use_first_serial_number, long serial_number, FileFormat format, FileSubFormat subformat, FLAC__bool treat_warnings_as_errors, FLAC__bool continue_through_decode_errors, FLAC__bool channel_map_none, FLAC__bool relaxed_foreign_metadata_handling, replaygain_synthesis_spec_t replaygain_synthesis_spec, FLAC__bool analysis_mode, analysis_options aopts, utils__SkipUntilSpecification *skip_specification, utils__SkipUntilSpecification *until_specification, utils__CueSpecification *cue_specification, foreign_metadata_t *foreign_metadata, const char *infilename, const char *outfilename)
+FLAC__bool DecoderSession_construct(DecoderSession *d, FLAC__bool is_ogg, FLAC__bool decode_chained_stream, FLAC__bool use_first_serial_number, long serial_number, FileFormat format, FileSubFormat subformat, FLAC__bool treat_warnings_as_errors, FLAC__bool continue_through_decode_errors, FLAC__bool channel_map_none, FLAC__bool downmix_stereo, FLAC__bool relaxed_foreign_metadata_handling, replaygain_synthesis_spec_t replaygain_synthesis_spec, FLAC__bool analysis_mode, analysis_options aopts, utils__SkipUntilSpecification *skip_specification, utils__SkipUntilSpecification *until_specification, utils__CueSpecification *cue_specification, foreign_metadata_t *foreign_metadata, const char *infilename, const char *outfilename)
 {
 #if FLAC__HAS_OGG
 	d->is_ogg = is_ogg;
@@ -222,6 +242,8 @@ FLAC__bool DecoderSession_construct(DecoderSession *d, FLAC__bool is_ogg, FLAC__
 	d->treat_warnings_as_errors = treat_warnings_as_errors;
 	d->continue_through_decode_errors = continue_through_decode_errors;
 	d->channel_map_none = channel_map_none;
+	d->downmix_stereo = downmix_stereo;
+	d->downmix.apply = false;
 	d->relaxed_foreign_metadata_handling = relaxed_foreign_metadata_handling;
 	d->replaygain.spec = replaygain_synthesis_spec;
 	d->replaygain.apply = false;
@@ -453,13 +475,38 @@ FLAC__bool DecoderSession_process(DecoderSession *d)
 		}
 	}
 
+	/* set up loudness-preserving downmix before any output is written:
+	 * the layout/weight/gain/target-loudness table is computed and the
+	 * downmix matrix is validated here, ahead of the first audio frame */
+	if(d->downmix_stereo && !d->analysis_mode && !d->test_only) {
+		if(d->channels == 0) {
+			flac__utils_printf(stderr, 1, "%s: ERROR, cannot use --downmix-stereo: channel count not found in the metadata\n", d->inbasefilename);
+			return false;
+		}
+		if(d->channels == 2)
+			flac__utils_printf(stderr, 1, "%s: INFO: input is already stereo, --downmix-stereo has no effect\n", d->inbasefilename);
+		else {
+			char error[256];
+			if(!flac__downmix_plan_init(&d->downmix.plan, d->channels, d->channel_mask, /*target_loudness=*/1.0, error, sizeof(error))) {
+				flac__utils_printf(stderr, 1, "%s: ERROR, cannot downmix to stereo: %s\n", d->inbasefilename, error);
+				return false;
+			}
+			d->downmix.apply = true;
+			if(d->downmix.plan.used_fallback_layout)
+				flac__utils_printf(stderr, 1, "%s: WARNING: unknown channel layout (mask 0x%04x), using generic downmix matrix\n", d->inbasefilename, d->channel_mask);
+			if(d->downmix.plan.used_fallback_weights)
+				flac__utils_printf(stderr, 1, "%s: WARNING: channel weights are all zero, using equal weights\n", d->inbasefilename);
+			flac__utils_printf(stderr, 1, "%s: INFO: downmixing %u channels (%s) to stereo, loudness compensation gain %.4f (%.2f dB)\n", d->inbasefilename, d->channels, d->downmix.plan.layout_name, d->downmix.plan.gain, 20.0*log10(d->downmix.plan.gain));
+		}
+	}
+
 #if defined _WIN32 && !defined __CYGWIN__
 	if(!d->analysis_mode && !d->test_only && d->total_samples > 0 && d->fout != stdout) {
 		HANDLE fh = CreateFile_utf8(d->outfilename, GENERIC_READ|GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 		if(fh != INVALID_HANDLE_VALUE) {
 			if (GetFileType(fh) == FILE_TYPE_DISK) {
 				LARGE_INTEGER size;
-				size.QuadPart = d->total_samples * d->channels * ((d->bps+7)/8);
+				size.QuadPart = d->total_samples * output_channels(d) * ((d->bps+7)/8);
 				if(d->format != FORMAT_RAW) {
 					size.QuadPart += 512;
 					if(d->foreign_metadata) {
@@ -550,7 +597,7 @@ FLAC__bool DecoderSession_process(DecoderSession *d)
 
 	/* write padding bytes for alignment if necessary */
 	if(!d->analysis_mode && !d->test_only && d->format != FORMAT_RAW) {
-		const FLAC__uint64 data_size = d->total_samples * d->channels * ((d->bps+7)/8);
+		const FLAC__uint64 data_size = d->total_samples * output_channels(d) * ((d->bps+7)/8);
 		uint32_t padding;
 		if(d->format != FORMAT_WAVE64) {
 			padding = (uint32_t)(data_size & 1);
@@ -730,11 +777,11 @@ FLAC__bool write_iff_headers(FILE *f, DecoderSession *decoder_session, FLAC__uin
 		(format == FORMAT_WAVE || format == FORMAT_WAVE64 || format == FORMAT_RF64) &&
 		subformat != SUBFORMAT_WAVE_PCM &&
 		(
-			(decoder_session->channel_mask != 0 && decoder_session->channel_mask != 0x0004 && decoder_session->channel_mask != 0x0003) ||
+			(output_channel_mask(decoder_session) != 0 && output_channel_mask(decoder_session) != 0x0004 && output_channel_mask(decoder_session) != 0x0003) ||
 			(decoder_session->bps != 8 && decoder_session->bps != 16) ||
-			decoder_session->channels > 2
+			output_channels(decoder_session) > 2
 		));
-	const FLAC__uint64 data_size = samples * decoder_session->channels * ((decoder_session->bps+7)/8);
+	const FLAC__uint64 data_size = samples * output_channels(decoder_session) * ((decoder_session->bps+7)/8);
 	const FLAC__uint64 aligned_data_size =
 		format == FORMAT_WAVE64?
 			(data_size+7) & (~(FLAC__uint64)7) :
@@ -887,7 +934,7 @@ FLAC__bool write_iff_headers(FILE *f, DecoderSession *decoder_session, FLAC__uin
 				return false;
 		}
 
-		if(!write_riff_wave_fmt_chunk_body(f, is_waveformatextensible, preserve_dummy_cbsize, decoder_session->bps, decoder_session->channels, decoder_session->sample_rate, decoder_session->channel_mask))
+		if(!write_riff_wave_fmt_chunk_body(f, is_waveformatextensible, preserve_dummy_cbsize, decoder_session->bps, output_channels(decoder_session), decoder_session->sample_rate, output_channel_mask(decoder_session)))
 			return false;
 
 		if(format == FORMAT_WAVE64) {
@@ -955,7 +1002,7 @@ FLAC__bool write_iff_headers(FILE *f, DecoderSession *decoder_session, FLAC__uin
 			}
 		}
 
-		if(!write_aiff_form_comm_chunk(f, samples, decoder_session->bps, decoder_session->channels, decoder_session->sample_rate, format, subformat, fm?fm->aifc_comm_length:0))
+		if(!write_aiff_form_comm_chunk(f, samples, decoder_session->bps, output_channels(decoder_session), decoder_session->sample_rate, format, subformat, fm?fm->aifc_comm_length:0))
 			return false;
 
 		decoder_session->fm_offset2 = ftello(f);
@@ -1246,7 +1293,8 @@ FLAC__StreamDecoderWriteStatus write_callback(const FLAC__StreamDecoder *decoder
 {
 	DecoderSession *decoder_session = (DecoderSession*)client_data;
 	FILE *fout = decoder_session->fout;
-	const uint32_t bps = frame->header.bits_per_sample, channels = frame->header.channels;
+	const uint32_t bps = frame->header.bits_per_sample;
+	uint32_t channels = frame->header.channels;
 	const uint32_t shift = (bps%8)? 8-(bps%8): 0;
 	FLAC__bool is_big_endian = (
 		(decoder_session->format == FORMAT_AIFF || (decoder_session->format == FORMAT_AIFF_C && decoder_session->subformat == SUBFORMAT_AIFF_C_NONE)) ? true : (
@@ -1444,6 +1492,15 @@ FLAC__StreamDecoderWriteStatus write_callback(const FLAC__StreamDecoder *decoder
 				for(wide_sample = 0; wide_sample < wide_samples; wide_sample++)
 					for(channel = 0; channel < channels; channel++)
 						((uint32_t **)buffer)[channel][wide_sample] <<= shift;/*@@@@@@un-const'ing the buffer is hacky but safe*/
+			}
+			if(decoder_session->downmix.apply) {
+				/* loudness-preserving downmix to stereo, using the plan
+				 * (layout/weights/gain) computed in DecoderSession_process() */
+				static FLAC__int32 downmix_left[FLAC__MAX_BLOCK_SIZE], downmix_right[FLAC__MAX_BLOCK_SIZE];
+				static const FLAC__int32 * const downmix_buffer[2] = { downmix_left, downmix_right };
+				flac__downmix_to_stereo(&decoder_session->downmix.plan, buffer, downmix_left, downmix_right, wide_samples);
+				buffer = downmix_buffer;
+				channels = 2;
 			}
 			if(decoder_session->replaygain.apply) {
 				bytes_to_write = FLAC__replaygain_synthesis__apply_gain(

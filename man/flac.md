@@ -359,6 +359,19 @@ negated, see the **Negative options** section below.
 	\--skip and \--until. A CD track can always be cued by, for example,
 	\--cue=9.1-10.1 for track 9, even if the CD has no 10th track.
 
+**\--downmix-stereo**
+:	Downmix multichannel input to stereo while decoding, preserving
+	loudness. Before any audio is written, flac builds a
+	layout/weight/gain/target-loudness table from the channel mask:
+	each channel gets a loudness weight and a position in the downmix
+	matrix, the matrix is validated, and a compensation gain is
+	computed so the loudness of the stereo output matches the
+	(weighted) loudness of the input. Layouts without a center
+	channel, unknown layouts and all-zero weight sets are handled with
+	documented fallbacks (a generic matrix derived from the speaker
+	positions, or equal weights). Input that is already stereo is
+	passed through unchanged.
+
 **--decode-chained-stream**
 : Decode all links in a chained Ogg stream, not just the first one.
 

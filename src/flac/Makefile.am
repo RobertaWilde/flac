@@ -36,6 +36,7 @@ EXTRA_DIST = \
 flac_SOURCES = \
 	analyze.c \
 	decode.c \
+	downmix.c \
 	encode.c \
 	foreign_metadata.c \
 	main.c \
@@ -44,6 +45,7 @@ flac_SOURCES = \
 	vorbiscomment.c \
 	analyze.h \
 	decode.h \
+	downmix.h \
 	encode.h \
 	foreign_metadata.h \
 	local_string_utils.h \

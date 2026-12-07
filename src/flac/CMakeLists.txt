@@ -5,6 +5,7 @@ check_include_file("termios.h" HAVE_TERMIOS_H)
 add_executable(flacapp
     analyze.c
     decode.c
+    downmix.c
     encode.c
     foreign_metadata.c
     main.c

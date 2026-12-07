@@ -78,6 +78,9 @@ if(BUILD_PROGRAMS)
     add_test(NAME replaygain
         COMMAND ${BUSYBOX_EXE} ${BUSYBOX_CMD} "${CMAKE_CURRENT_SOURCE_DIR}/test_replaygain.sh"
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_test(NAME downmix
+        COMMAND ${BUSYBOX_EXE} ${BUSYBOX_CMD} "${CMAKE_CURRENT_SOURCE_DIR}/test_downmix.sh"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME seeking
         COMMAND ${BUSYBOX_EXE} ${BUSYBOX_CMD} "${CMAKE_CURRENT_SOURCE_DIR}/test_seeking.sh"
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
@@ -89,8 +92,8 @@ if(BUILD_PROGRAMS)
     add_test(NAME compression
         COMMAND ${BUSYBOX_EXE} ${BUSYBOX_CMD} "${CMAKE_CURRENT_SOURCE_DIR}/test_compression.sh"
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(flac metaflac replaygain seeking streams compression PROPERTIES DEPENDS generate_streams)
-    list(APPEND ALL_TESTS generate_streams flac metaflac replaygain seeking streams compression)
+    set_tests_properties(flac metaflac replaygain downmix seeking streams compression PROPERTIES DEPENDS generate_streams)
+    list(APPEND ALL_TESTS generate_streams flac metaflac replaygain downmix seeking streams compression)
 endif()
 
 
